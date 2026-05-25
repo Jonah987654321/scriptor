@@ -10,8 +10,14 @@ section .text
 global _start
 
 _start:
+    ; --- Prologue
     call raw_mode_enter
+    call register_setup
+
+    ; --- Body
     call loop
+
+    ; --- Epilogue
     call raw_mode_exit
     call exit
 
@@ -30,10 +36,15 @@ raw_mode_enter:
     mov rcx, 60
     rep movsb
 
-    ; --- Disable ISIG, ICANON and ECHO in c_lflag and IXOFF in c_iflag
+    ; --- Unset ISIG, ICANON and ECHO in c_lflag and IXOFF in c_iflag
     ; https://www.man7.org/linux/man-pages/man3/termios.3.html
     and dword [termios_raw + 12], ~0x0B
     and dword [termios_raw + 0], ~0x400
+    ; --- Set VMIN and VTIME for timeout of read
+    ; VTIME as 100ms (if no byte is read after the time, the function returns 0)
+    mov byte [termios_raw + 17 + 5], 1
+    ; VMIN as 0
+    mov byte [termios_raw + 17 + 6], 0
 
     ; --- Set the modified state by calling ioctl again
     mov rax, 16
@@ -60,6 +71,12 @@ exit:
     xor rdi, rdi
     syscall
 
+register_setup:
+    ; --- r12 for escape sequence introducer state
+    xor r12, r12
+
+    ret
+
 loop:
     ; --- Read one byte from stdin (syscall 0)
     ; https://www.man7.org/linux/man-pages/man2/read.2.html
@@ -69,19 +86,98 @@ loop:
     mov rdx, 1
     syscall
 
-    ; --- Check for Ctrl + Q (0x11 ascii) for exit
-    mov al, [input_buf]
-    cmp al, 0x11
-    je .exit
+    ; --- Check if one byte was read or function timed out
+    cmp rax, 0
+    jne .input
+    .no_input:
+        xor r12, r12
+        jmp .continue
 
-    ; --- Print everything else for now (syscall 1 -> write)
+    .input:
+        ; --- Load the input buffer to check for special key inputs
+        mov al, [input_buf]
+        ; Ctrl + Q (0x11 ascii) for exit
+        cmp al, 0x11
+        je .exit
+        ; Use the helper function for everything else
+        call handle_key_input
+
+    .continue:
+        jmp loop 
+
+    .exit:
+        ret
+
+handle_key_input:
+    ; --- Load
+    mov al, [input_buf]
+
+    ; --- Check for Control Sequence Introducer (ESC [)
+    cmp al, 0x1B
+    je .handle_csi_0
+    cmp r12, 1
+    je .handle_csi_1
+    cmp r12, 2
+    je .handle_csi_2
+    jmp .no_csi
+
+    .handle_csi_0:
+        ; --- Read byte is ESC -> set csi state
+        mov r12, 1
+        jmp .exit
+
+    .handle_csi_1:
+        ; --- Check if read byte is [
+        cmp al, 0x5B
+        jne .no_csi
+        inc r12
+        jmp .exit
+
+    .handle_csi_2:
+        ; --- CSI was fully found, now handle the code
+        ; Arrow up = A
+        cmp al, 0x41
+        je .csi_a
+        ; Arrow down = B
+        cmp al, 0x42
+        je .csi_b
+        ; Arrow forward = C
+        cmp al, 0x43
+        je .csi_c
+        ; Arrow back = D
+        cmp al, 0x44
+        je .csi_d
+
+        ; --- Nothing found
+        jmp .no_csi
+
+        .csi_a:
+            ; TODO: Handle arrow up
+            jmp .csi_cleanup
+        .csi_b:
+            ; TODO: Handle arrow down
+            jmp .csi_cleanup
+        .csi_c:
+            ; TODO: Handle arrow forward
+            jmp .csi_cleanup
+        .csi_d:
+            ; TODO: Handle arrow back
+            jmp .csi_cleanup
+
+        .csi_cleanup:
+            xor r12, r12
+            jmp .exit
+
+    ; --- Program flow continues here if no CSI is found
+    .no_csi:
+    ; Reset CSI state
+    xor r12, r12
+    ; Print everything else for now (syscall 1 -> write)
     mov rax, 1
     mov rdi, 1
     mov rsi, input_buf
     mov rdx, 1
     syscall
-
-    jmp loop 
 
     .exit:
         ret
