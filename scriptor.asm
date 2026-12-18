@@ -1,10 +1,21 @@
 section .bss
     ; --- Reserve 60 bytes for saving the previous termios state and the modified one
-    termios_orig    resb 60
-    termios_raw     resb 60
+    termios_orig            resb 60
+    termios_raw             resb 60
 
     ; --- One byte buffer for inputs
-    input_buf       resb 1
+    input_buf               resb 1
+
+    ; --- 4 * 2 = 8 bytes for the TIOCGWINSZ struct
+    ; https://man7.org/linux/man-pages/man2/TIOCSWINSZ.2const.html
+    terminal_size_struct    resb 8
+
+section .rodata
+    ; --- UI Constructor ANSII codes
+    cursor00_clear  db 0x1B, "[H", 0x1B, "[J"
+    cursor10        db 0x1B, "[1;0H"
+    cursor_save     db 0x1B, "[s"
+    cursor_load     db 0x1B, "[u"
 
 section .text
 global _start
@@ -12,7 +23,7 @@ global _start
 _start:
     ; --- Prologue
     call raw_mode_enter
-    call register_setup
+    call setup
 
     ; --- Body
     call loop
@@ -71,13 +82,24 @@ exit:
     xor rdi, rdi
     syscall
 
-register_setup:
-    ; --- r12 for escape sequence introducer state
+setup:
+    ; --- Init registers
+    ; r12 for escape sequence introducer state
     xor r12, r12
+
+    ; --- Init in-editor cursor position
+    mov rax, 1
+    mov rdi, 1
+    mov rsi, cursor10
+    mov rdx, 6
+    syscall
 
     ret
 
 loop:
+    ; --- Render
+    call render
+
     ; --- Read one byte from stdin (syscall 0)
     ; https://www.man7.org/linux/man-pages/man2/read.2.html
     mov rax, 0
@@ -130,7 +152,7 @@ handle_key_input:
         ; --- Check if read byte is [
         cmp al, 0x5B
         jne .no_csi
-        inc r12
+        mov r12, 2
         jmp .exit
 
     .handle_csi_2:
@@ -181,3 +203,34 @@ handle_key_input:
 
     .exit:
         ret
+
+render:
+    ; --- Save current cursor position
+    mov rax, 1
+    mov rdi, 1
+    mov rsi, cursor_save
+    mov rdx, 3
+    syscall
+
+    ; --- Clear Screen
+    mov rax, 1
+    mov rdi, 1
+    mov rsi, cursor00_clear
+    mov rdx, 6
+    syscall
+
+    ; --- Get terminal size using TIOCGWINSZ operation with ioctl
+    mov rax, 16
+    mov rdi, 0
+    mov rsi, 0x5413
+    lea rdx, [terminal_size_struct]
+    syscall
+
+    ; --- Load saved cursor position
+    mov rax, 1
+    mov rdi, 1
+    mov rsi, cursor_load
+    mov rdx, 3
+    syscall
+
+    ret
